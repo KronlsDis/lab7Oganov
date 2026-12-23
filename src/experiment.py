@@ -20,11 +20,6 @@ def main():
         raise SystemExit("В каждом блоке должно быть хотя бы две строки")
     vectors = generate(N) if rank == 0 else [None]*5
     counts, displs = auxiliary_arrays_determination(N, size)
-    local = []
-    for v in vectors[:4]:
-        part = np.empty(counts[rank])
-        comm.Scatterv([v, counts, displs, MPI.DOUBLE] if rank == 0 else None, part, root=0)
-        local.append(part)
     if rank == 0:
         a,b,c,d,known = vectors
         expected = tridiagonal_matrix_algorithm(a,b,c,d)
@@ -44,18 +39,25 @@ def main():
             elif method == "optimized":
                 x = optimized_tridiagonal_algorithm(*vectors[:4])
             else:
+                local = []
+                for v in vectors[:4]:
+                    part = np.empty(counts[rank])
+                    comm.Scatterv([v, counts, displs, MPI.DOUBLE] if rank == 0 else None, part, root=0)
+                    local.append(part)
                 x_part = parallel_tridiagonal_matrix_algorithm(*local, comm)
                 x = np.empty(N) if rank == 0 else None
                 comm.Gatherv(x_part, [x, counts, displs, MPI.DOUBLE] if rank == 0 else None, root=0)
-            elapsed = comm.reduce(MPI.Wtime()-start, op=MPI.MAX, root=0)
-            error = None
+            elapsed = np.array([MPI.Wtime() - start])
+            longest = np.empty(1)
+            comm.Reduce(elapsed, longest, op=MPI.MAX, root=0)
+            error = np.empty(1)
             if rank == 0:
-                error = float(np.linalg.norm(x-expected)/np.linalg.norm(expected))
-                times.append(elapsed)
-                errors.append(error)
-            error = comm.bcast(error,root=0)
-            if not np.isfinite(error) or error > 1e-10:
-                raise ValueError(f"Ошибка решения {error}")
+                error[0] = np.linalg.norm(x-known) / np.linalg.norm(known)
+                times.append(float(longest[0]))
+                errors.append(float(error[0]))
+            comm.Bcast(error, root=0)
+            if not np.isfinite(error[0]) or error[0] > 1e-10:
+                raise ValueError(f"Ошибка решения {error[0]}")
         if rank == 0:
             rows.append(dict(method=method,M=N,N=N,processes=size,seconds=median(times),error=max(errors),iterations=0))
     if rank == 0:
